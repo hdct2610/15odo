@@ -36,9 +36,6 @@ end
 
 local KEY_LABELS = {"1","2","3","4","5","6","7","8","9","0","[","]","-","=","\\"}
 
--- =========================================================================
--- LƯU & TẢI LAYOUT KHO ĐỒ
--- =========================================================================
 local SAVE_FILE = string.format("Custom15Backpack_Layout_%d.json", game.PlaceId)
 local canUseFileSystem = (typeof(writefile) == "function" and typeof(readfile) == "function" and typeof(isfile) == "function")
 
@@ -75,11 +72,8 @@ end
 
 loadLayoutFromFile()
 
--- =========================================================================
--- DỌN UI CŨ & ẨN BACKPACK GỐC
--- =========================================================================
 local parentGui = (gethui and gethui()) or CoreGui
-for _, oldName in ipairs({"Custom15Backpack", "Custom15Backpack_v2", "Custom15Backpack_v3", "Custom15Backpack_v4", "Custom15Backpack_v5"}) do
+for _, oldName in ipairs({"Custom15Backpack", "Custom15Backpack_v2", "Custom15Backpack_v3", "Custom15Backpack_v4", "Custom15Backpack_v5", "Custom15Backpack_v6"}) do
 	local oldGui = parentGui:FindFirstChild(oldName)
 	if oldGui then oldGui:Destroy() end
 end
@@ -166,7 +160,7 @@ local function getToolIcon(tool)
 end
 
 screenGui = Instance.new("ScreenGui")
-screenGui.Name = "Custom15Backpack_v5"
+screenGui.Name = "Custom15Backpack_v6"
 screenGui.ResetOnSpawn = false
 screenGui.DisplayOrder = 50
 screenGui.Parent = parentGui
@@ -176,7 +170,6 @@ screenGui.Destroying:Connect(function()
 	restoreDefaultBackpackGui()
 end)
 
--- Khung Hotbar 15 ô
 local hotbarFrame = Instance.new("Frame")
 hotbarFrame.Name = "Hotbar"
 hotbarFrame.Size = UDim2.new(0, MAX_SLOTS * 56 + 10, 0, 62)
@@ -192,7 +185,6 @@ uiList.SortOrder = Enum.SortOrder.LayoutOrder
 uiList.Padding = UDim.new(0, 4)
 uiList.Parent = hotbarFrame
 
--- Nút mở Balo
 local invToggleBtn = Instance.new("TextButton")
 invToggleBtn.Size = UDim2.new(0, 100, 0, 26)
 invToggleBtn.Position = UDim2.new(0.5, -54, 1, -80)
@@ -206,7 +198,6 @@ invToggleBtn.Text = "Balo (`)"
 invToggleBtn.Parent = screenGui
 Instance.new("UICorner", invToggleBtn).CornerRadius = UDim.new(0, 6)
 
--- Nút Reset Layout
 local resetLayoutBtn = Instance.new("TextButton")
 resetLayoutBtn.Size = UDim2.new(0, 96, 0, 26)
 resetLayoutBtn.Position = UDim2.new(0.5, 54, 1, -80)
@@ -221,7 +212,6 @@ resetLayoutBtn.Visible = false
 resetLayoutBtn.Parent = screenGui
 Instance.new("UICorner", resetLayoutBtn).CornerRadius = UDim.new(0, 6)
 
--- Khung Balo
 local invFrame = Instance.new("ScrollingFrame")
 invFrame.Name = "InventoryBox"
 invFrame.Size = UDim2.new(0, 560, 0, 230)
@@ -254,7 +244,6 @@ invPadding.PaddingRight = UDim.new(0, 10)
 invPadding.PaddingBottom = UDim.new(0, 10)
 invPadding.Parent = invFrame
 
--- Ghost Drag
 local dragGhost = Instance.new("Frame")
 dragGhost.Size = UDim2.new(0, 52, 0, 52)
 dragGhost.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
@@ -283,8 +272,8 @@ ghostText.TextWrapped = true
 ghostText.ZIndex = 101
 ghostText.Parent = dragGhost
 
-local slots = {} -- [1..15] = Tool
-local stowedTools = {} -- [Tool] = true
+local slots = {} -- [1..15] = Tool Instance
+local stowedTools = {} -- [Tool Instance] = true
 local slotButtons = {}
 
 local draggingTool = nil
@@ -292,6 +281,7 @@ local dragSourceSlot = nil
 local dragStartPos = nil
 local isDraggingMoved = false
 local isEquippingNow = false
+local lastKeyEquipClock = 0
 
 local function commitCurrentLayoutToSave()
 	local newSlots = {}
@@ -375,23 +365,20 @@ end
 local function getCurrentlyEquippedTool()
 	local char = player.Character
 	if not char then return nil end
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	if hum then
-		for _, child in ipairs(char:GetChildren()) do
-			if child:IsA("Tool") then
-				return child
-			end
+	for _, child in ipairs(char:GetChildren()) do
+		if child:IsA("Tool") then
+			return child
 		end
 	end
-	return char:FindFirstChildOfClass("Tool")
+	return nil
 end
 
 local refreshUI
 
--- Chọn đúng tool theo slot/click, không để event trung gian làm nhảy sang ô khác
-local function selectToolStrict(tool)
+local function equipExactTool(tool, fromSlotIndex)
 	if isEquippingNow then return end
 	isEquippingNow = true
+	lastKeyEquipClock = os.clock()
 
 	local char = player.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -408,6 +395,10 @@ local function selectToolStrict(tool)
 		pcall(function() hum:UnequipTools() end)
 	else
 		pcall(function() hum:EquipTool(tool) end)
+	end
+
+	if fromSlotIndex then
+		print(string.format("[15Backpack] Slot %s (%s) -> Tool: %s", tostring(fromSlotIndex), KEY_LABELS[fromSlotIndex] or "?", tool and tool.Name or "Empty"))
 	end
 
 	isEquippingNow = false
@@ -464,7 +455,7 @@ UserInputService.InputEnded:Connect(function(input)
 				end
 				refreshUI()
 			else
-				selectToolStrict(draggingTool)
+				equipExactTool(draggingTool, dragSourceSlot)
 			end
 
 			draggingTool = nil
@@ -551,6 +542,7 @@ refreshUI = function()
 	local ownedSet = {}
 	for _, t in ipairs(ownedTools) do ownedSet[t] = true end
 
+	-- Chỉ xóa slot nếu Tool Instance thật sự không còn tồn tại trong Backpack/Character
 	for i = 1, MAX_SLOTS do
 		if slots[i] and not ownedSet[slots[i]] then slots[i] = nil end
 	end
@@ -563,14 +555,14 @@ refreshUI = function()
 		if slots[i] then onHotbarSet[slots[i]] = true end
 	end
 
+	-- Khôi phục cho các slot còn trống từ file lưu (không ghi đè slot đã giữ Tool Instance hợp lệ)
 	for i = 1, MAX_SLOTS do
 		local savedName = savedLayout.slots[tostring(i)]
 		if savedName and not slots[i] then
 			for _, tool in ipairs(ownedTools) do
-				if not onHotbarSet[tool] and tool.Name == savedName then
+				if not onHotbarSet[tool] and not stowedTools[tool] and tool.Name == savedName then
 					slots[i] = tool
 					onHotbarSet[tool] = true
-					stowedTools[tool] = nil
 					break
 				end
 			end
@@ -687,19 +679,24 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 
 	local slotIndex = KEY_TO_SLOT[input.KeyCode]
 	if slotIndex then
-		selectToolStrict(slots[slotIndex])
+		equipExactTool(slots[slotIndex], slotIndex)
 	end
 end)
 
 local function hookCharacter(char)
 	char.ChildAdded:Connect(function(c)
 		if c:IsA("Tool") and not isEquippingNow then
-			refreshUI()
+			-- Tránh ghi đè ngay khi vừa bấm phím đổi slot
+			if os.clock() - lastKeyEquipClock > 0.05 then
+				refreshUI()
+			end
 		end
 	end)
 	char.ChildRemoved:Connect(function(c)
 		if c:IsA("Tool") and not isEquippingNow then
-			refreshUI()
+			if os.clock() - lastKeyEquipClock > 0.05 then
+				refreshUI()
+			end
 		end
 	end)
 	local bp = player:WaitForChild("Backpack")
