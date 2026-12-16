@@ -41,7 +41,8 @@ local canUseFileSystem = (typeof(writefile) == "function" and typeof(readfile) =
 
 local savedLayout = {
 	slots = {},
-	stowed = {}
+	stowed = {},
+	isLocked = false -- Chỉ áp dụng khóa cứng layout sau khi người dùng ấn nút Lưu
 }
 
 local function loadLayoutFromFile()
@@ -59,15 +60,17 @@ local function loadLayoutFromFile()
 		if decodedOk and type(data) == "table" then
 			savedLayout.slots = type(data.slots) == "table" and data.slots or {}
 			savedLayout.stowed = type(data.stowed) == "table" and data.stowed or {}
+			savedLayout.isLocked = (data.isLocked == true) or (next(savedLayout.slots) ~= nil)
 		end
 	end
 end
 
 local function saveLayoutToFile()
-	if not canUseFileSystem then return end
-	pcall(function()
+	if not canUseFileSystem then return false end
+	local ok = pcall(function()
 		writefile(SAVE_FILE, HttpService:JSONEncode(savedLayout))
 	end)
+	return ok
 end
 
 loadLayoutFromFile()
@@ -185,9 +188,10 @@ uiList.SortOrder = Enum.SortOrder.LayoutOrder
 uiList.Padding = UDim.new(0, 4)
 uiList.Parent = hotbarFrame
 
+-- Nút mở Balo (`)
 local invToggleBtn = Instance.new("TextButton")
-invToggleBtn.Size = UDim2.new(0, 100, 0, 26)
-invToggleBtn.Position = UDim2.new(0.5, -54, 1, -80)
+invToggleBtn.Size = UDim2.new(0, 96, 0, 26)
+invToggleBtn.Position = UDim2.new(0.5, -110, 1, -80)
 invToggleBtn.AnchorPoint = Vector2.new(0.5, 1)
 invToggleBtn.BackgroundColor3 = Color3.fromRGB(25, 25, 32)
 invToggleBtn.BackgroundTransparency = 0.15
@@ -198,9 +202,29 @@ invToggleBtn.Text = "Balo (`)"
 invToggleBtn.Parent = screenGui
 Instance.new("UICorner", invToggleBtn).CornerRadius = UDim.new(0, 6)
 
+-- Nút Lưu thanh backpack (luôn hiển thị để bấm lưu bất cứ lúc nào)
+local saveLayoutBtn = Instance.new("TextButton")
+saveLayoutBtn.Name = "SaveBackpackBtn"
+saveLayoutBtn.Size = UDim2.new(0, 114, 0, 26)
+saveLayoutBtn.Position = UDim2.new(0.5, 0, 1, -80)
+saveLayoutBtn.AnchorPoint = Vector2.new(0.5, 1)
+saveLayoutBtn.BackgroundColor3 = Color3.fromRGB(32, 88, 62)
+saveLayoutBtn.BackgroundTransparency = 0.1
+saveLayoutBtn.TextColor3 = Color3.fromRGB(220, 255, 235)
+saveLayoutBtn.Font = Enum.Font.GothamBold
+saveLayoutBtn.TextSize = 11
+saveLayoutBtn.Text = "Lưu Backpack"
+saveLayoutBtn.Parent = screenGui
+Instance.new("UICorner", saveLayoutBtn).CornerRadius = UDim.new(0, 6)
+
+local saveStroke = Instance.new("UIStroke", saveLayoutBtn)
+saveStroke.Color = Color3.fromRGB(85, 210, 145)
+saveStroke.Thickness = 1.2
+
+-- Nút Reset Ô Lưu (hiện khi mở balo)
 local resetLayoutBtn = Instance.new("TextButton")
 resetLayoutBtn.Size = UDim2.new(0, 96, 0, 26)
-resetLayoutBtn.Position = UDim2.new(0.5, 54, 1, -80)
+resetLayoutBtn.Position = UDim2.new(0.5, 110, 1, -80)
 resetLayoutBtn.AnchorPoint = Vector2.new(0.5, 1)
 resetLayoutBtn.BackgroundColor3 = Color3.fromRGB(45, 28, 32)
 resetLayoutBtn.BackgroundTransparency = 0.15
@@ -283,6 +307,7 @@ local isDraggingMoved = false
 local isEquippingNow = false
 local lastKeyEquipClock = 0
 
+-- Hàm này CHỈ chạy khi người chơi ấn nút "Lưu Backpack"
 local function commitCurrentLayoutToSave()
 	local newSlots = {}
 	for i = 1, MAX_SLOTS do
@@ -299,8 +324,9 @@ local function commitCurrentLayoutToSave()
 		end
 	end
 	savedLayout.stowed = newStowed
+	savedLayout.isLocked = true
 
-	saveLayoutToFile()
+	return saveLayoutToFile()
 end
 
 local function applyVisualToBox(tool, iconLabel, textLabel, isEquipped)
@@ -441,7 +467,6 @@ UserInputService.InputEnded:Connect(function(input)
 							stowedTools[displacedTool] = true
 						end
 					end
-					commitCurrentLayoutToSave()
 				elseif invFrame.Visible and isPointInGui(dropPos, invFrame) then
 					if dragSourceSlot then
 						slots[dragSourceSlot] = nil
@@ -451,8 +476,8 @@ UserInputService.InputEnded:Connect(function(input)
 						local hum = player.Character:FindFirstChildOfClass("Humanoid")
 						if hum then pcall(function() hum:UnequipTools() end) end
 					end
-					commitCurrentLayoutToSave()
 				end
+				-- Không tự động lưu ở đây; chỉ lưu khi người dùng bấm nút "Lưu Backpack"
 				refreshUI()
 			else
 				equipExactTool(draggingTool, dragSourceSlot)
@@ -555,7 +580,7 @@ refreshUI = function()
 		if slots[i] then onHotbarSet[slots[i]] = true end
 	end
 
-	-- Khôi phục cho các slot còn trống từ file lưu (không ghi đè slot đã giữ Tool Instance hợp lệ)
+	-- Khôi phục đúng vị trí các ô đã lưu vĩnh viễn (khi vào lại game hoặc hồi sinh)
 	for i = 1, MAX_SLOTS do
 		local savedName = savedLayout.slots[tostring(i)]
 		if savedName and not slots[i] then
@@ -575,22 +600,22 @@ refreshUI = function()
 		end
 	end
 
-	local autoAssignedAny = false
+	-- Nếu chưa từng bấm lưu, tự động xếp đồ vào ô trống để dùng tạm;
+	-- Nếu đã bấm lưu rồi, giữ nguyên thanh backpack đã lưu (đồ lạ không nằm trong danh sách lưu sẽ vào Balo)
 	for _, tool in ipairs(ownedTools) do
 		if not onHotbarSet[tool] and not stowedTools[tool] then
-			for i = 1, MAX_SLOTS do
-				if not slots[i] then
-					slots[i] = tool
-					onHotbarSet[tool] = true
-					autoAssignedAny = true
-					break
+			if not savedLayout.isLocked then
+				for i = 1, MAX_SLOTS do
+					if not slots[i] then
+						slots[i] = tool
+						onHotbarSet[tool] = true
+						break
+					end
 				end
+			else
+				stowedTools[tool] = true
 			end
 		end
-	end
-
-	if autoAssignedAny then
-		commitCurrentLayoutToSave()
 	end
 
 	local currentEquipped = getCurrentlyEquippedTool()
@@ -662,8 +687,27 @@ invToggleBtn.MouseButton1Click:Connect(function()
 	setInventoryVisible(not invFrame.Visible)
 end)
 
+-- Sự kiện bấm nút "Lưu Backpack"
+saveLayoutBtn.MouseButton1Click:Connect(function()
+	local savedOk = commitCurrentLayoutToSave()
+	if savedOk then
+		saveLayoutBtn.Text = "Đã Lưu!"
+		saveLayoutBtn.BackgroundColor3 = Color3.fromRGB(45, 145, 95)
+	else
+		saveLayoutBtn.Text = "Lỗi Lưu File"
+		saveLayoutBtn.BackgroundColor3 = Color3.fromRGB(145, 45, 45)
+	end
+
+	task.delay(1.5, function()
+		if saveLayoutBtn and saveLayoutBtn.Parent then
+			saveLayoutBtn.Text = "Lưu Backpack"
+			saveLayoutBtn.BackgroundColor3 = Color3.fromRGB(32, 88, 62)
+		end
+	end)
+end)
+
 resetLayoutBtn.MouseButton1Click:Connect(function()
-	savedLayout = { slots = {}, stowed = {} }
+	savedLayout = { slots = {}, stowed = {}, isLocked = false }
 	table.clear(slots)
 	table.clear(stowedTools)
 	saveLayoutToFile()
@@ -686,7 +730,6 @@ end)
 local function hookCharacter(char)
 	char.ChildAdded:Connect(function(c)
 		if c:IsA("Tool") and not isEquippingNow then
-			-- Tránh ghi đè ngay khi vừa bấm phím đổi slot
 			if os.clock() - lastKeyEquipClock > 0.05 then
 				refreshUI()
 			end
