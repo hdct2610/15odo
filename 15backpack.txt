@@ -1,0 +1,712 @@
+local Players = game:GetService("Players")
+local StarterGui = game:GetService("StarterGui")
+local UserInputService = game:GetService("UserInputService")
+local ContextActionService = game:GetService("ContextActionService")
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+local CoreGui = game:GetService("CoreGui")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+local MAX_SLOTS = 15
+
+-- Thứ tự 15 ô: 1234567890[],-= (ô 15 là \)
+local SLOT_KEYS = {
+	[1] = Enum.KeyCode.One,
+	[2] = Enum.KeyCode.Two,
+	[3] = Enum.KeyCode.Three,
+	[4] = Enum.KeyCode.Four,
+	[5] = Enum.KeyCode.Five,
+	[6] = Enum.KeyCode.Six,
+	[7] = Enum.KeyCode.Seven,
+	[8] = Enum.KeyCode.Eight,
+	[9] = Enum.KeyCode.Nine,
+	[10] = Enum.KeyCode.Zero,
+	[11] = Enum.KeyCode.LeftBracket,  -- [
+	[12] = Enum.KeyCode.RightBracket, -- ]
+	[13] = Enum.KeyCode.Minus,        -- -
+	[14] = Enum.KeyCode.Equals,       -- =
+	[15] = Enum.KeyCode.BackSlash,    -- \
+}
+
+local KEY_TO_SLOT = {}
+for slotIndex, keyCode in pairs(SLOT_KEYS) do
+	KEY_TO_SLOT[keyCode] = slotIndex
+end
+
+local KEY_LABELS = {"1","2","3","4","5","6","7","8","9","0","[","]","-","=","\\"}
+
+-- =========================================================================
+-- LƯU & TẢI LAYOUT KHO ĐỒ
+-- =========================================================================
+local SAVE_FILE = string.format("Custom15Backpack_Layout_%d.json", game.PlaceId)
+local canUseFileSystem = (typeof(writefile) == "function" and typeof(readfile) == "function" and typeof(isfile) == "function")
+
+local savedLayout = {
+	slots = {},
+	stowed = {}
+}
+
+local function loadLayoutFromFile()
+	if not canUseFileSystem then return end
+	local ok, raw = pcall(function()
+		if isfile(SAVE_FILE) then
+			return readfile(SAVE_FILE)
+		end
+		return nil
+	end)
+	if ok and raw and raw ~= "" then
+		local decodedOk, data = pcall(function()
+			return HttpService:JSONDecode(raw)
+		end)
+		if decodedOk and type(data) == "table" then
+			savedLayout.slots = type(data.slots) == "table" and data.slots or {}
+			savedLayout.stowed = type(data.stowed) == "table" and data.stowed or {}
+		end
+	end
+end
+
+local function saveLayoutToFile()
+	if not canUseFileSystem then return end
+	pcall(function()
+		writefile(SAVE_FILE, HttpService:JSONEncode(savedLayout))
+	end)
+end
+
+loadLayoutFromFile()
+
+-- =========================================================================
+-- DỌN UI CŨ & ẨN BACKPACK GỐC
+-- =========================================================================
+local parentGui = (gethui and gethui()) or CoreGui
+for _, oldName in ipairs({"Custom15Backpack", "Custom15Backpack_v2", "Custom15Backpack_v3", "Custom15Backpack_v4", "Custom15Backpack_v5"}) do
+	local oldGui = parentGui:FindFirstChild(oldName)
+	if oldGui then oldGui:Destroy() end
+end
+
+local hiddenGuis = {}
+local screenGui
+
+local function hideDefaultBackpackGui()
+	pcall(function()
+		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Backpack, false)
+	end)
+	pcall(function()
+		ContextActionService:UnbindAction("BackpackHotkey")
+	end)
+
+	local roots = {playerGui, CoreGui}
+	for _, root in ipairs(roots) do
+		for _, obj in ipairs(root:GetDescendants()) do
+			if obj:IsA("ScreenGui") and obj.Name == "BackpackGui" and obj ~= screenGui then
+				if obj.Enabled then
+					obj.Enabled = false
+					hiddenGuis[obj] = true
+				end
+			elseif (obj:IsA("Frame") or obj:IsA("ImageButton") or obj:IsA("TextButton"))
+				and (obj.Name == "Backpack" or obj.Name == "Inventory" or obj.Name == "Hotbar")
+				and not obj:IsDescendantOf(parentGui) then
+				local ancGui = obj:FindFirstAncestorOfClass("ScreenGui")
+				if ancGui and ancGui.Name == "BackpackGui" and obj.Visible then
+					obj.Visible = false
+					hiddenGuis[obj] = true
+				end
+			end
+		end
+	end
+end
+
+local function restoreDefaultBackpackGui()
+	pcall(function()
+		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Backpack, true)
+	end)
+	for obj, _ in pairs(hiddenGuis) do
+		if obj and obj.Parent then
+			pcall(function()
+				if obj:IsA("ScreenGui") then
+					obj.Enabled = true
+				elseif obj:IsA("GuiObject") then
+					obj.Visible = true
+				end
+			end)
+		end
+	end
+	table.clear(hiddenGuis)
+end
+
+hideDefaultBackpackGui()
+local lastHideCheck = 0
+local hideConn = RunService.RenderStepped:Connect(function()
+	local now = os.clock()
+	if now - lastHideCheck >= 0.25 then
+		lastHideCheck = now
+		hideDefaultBackpackGui()
+	end
+end)
+
+local function getToolIcon(tool)
+	if not tool then return "" end
+	local tex = tool.TextureId
+	if tex and tex ~= "" then
+		if tonumber(tex) then
+			return "rbxassetid://" .. tex
+		elseif string.match(tex, "^http") or string.match(tex, "^rbxassetid://") or string.match(tex, "^rbxasset://") then
+			return tex
+		else
+			local digits = string.match(tex, "%d+")
+			if digits then return "rbxassetid://" .. digits end
+		end
+	end
+	for _, desc in ipairs(tool:GetDescendants()) do
+		if (desc:IsA("ImageLabel") or desc:IsA("ImageButton")) and desc.Image ~= "" then
+			return desc.Image
+		end
+	end
+	return ""
+end
+
+screenGui = Instance.new("ScreenGui")
+screenGui.Name = "Custom15Backpack_v5"
+screenGui.ResetOnSpawn = false
+screenGui.DisplayOrder = 50
+screenGui.Parent = parentGui
+
+screenGui.Destroying:Connect(function()
+	if hideConn then hideConn:Disconnect() end
+	restoreDefaultBackpackGui()
+end)
+
+-- Khung Hotbar 15 ô
+local hotbarFrame = Instance.new("Frame")
+hotbarFrame.Name = "Hotbar"
+hotbarFrame.Size = UDim2.new(0, MAX_SLOTS * 56 + 10, 0, 62)
+hotbarFrame.Position = UDim2.new(0.5, 0, 1, -12)
+hotbarFrame.AnchorPoint = Vector2.new(0.5, 1)
+hotbarFrame.BackgroundTransparency = 1
+hotbarFrame.Parent = screenGui
+
+local uiList = Instance.new("UIListLayout")
+uiList.FillDirection = Enum.FillDirection.Horizontal
+uiList.HorizontalAlignment = Enum.HorizontalAlignment.Center
+uiList.SortOrder = Enum.SortOrder.LayoutOrder
+uiList.Padding = UDim.new(0, 4)
+uiList.Parent = hotbarFrame
+
+-- Nút mở Balo
+local invToggleBtn = Instance.new("TextButton")
+invToggleBtn.Size = UDim2.new(0, 100, 0, 26)
+invToggleBtn.Position = UDim2.new(0.5, -54, 1, -80)
+invToggleBtn.AnchorPoint = Vector2.new(0.5, 1)
+invToggleBtn.BackgroundColor3 = Color3.fromRGB(25, 25, 32)
+invToggleBtn.BackgroundTransparency = 0.15
+invToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+invToggleBtn.Font = Enum.Font.GothamBold
+invToggleBtn.TextSize = 12
+invToggleBtn.Text = "Balo (`)"
+invToggleBtn.Parent = screenGui
+Instance.new("UICorner", invToggleBtn).CornerRadius = UDim.new(0, 6)
+
+-- Nút Reset Layout
+local resetLayoutBtn = Instance.new("TextButton")
+resetLayoutBtn.Size = UDim2.new(0, 96, 0, 26)
+resetLayoutBtn.Position = UDim2.new(0.5, 54, 1, -80)
+resetLayoutBtn.AnchorPoint = Vector2.new(0.5, 1)
+resetLayoutBtn.BackgroundColor3 = Color3.fromRGB(45, 28, 32)
+resetLayoutBtn.BackgroundTransparency = 0.15
+resetLayoutBtn.TextColor3 = Color3.fromRGB(255, 180, 180)
+resetLayoutBtn.Font = Enum.Font.GothamBold
+resetLayoutBtn.TextSize = 11
+resetLayoutBtn.Text = "Reset Ô Lưu"
+resetLayoutBtn.Visible = false
+resetLayoutBtn.Parent = screenGui
+Instance.new("UICorner", resetLayoutBtn).CornerRadius = UDim.new(0, 6)
+
+-- Khung Balo
+local invFrame = Instance.new("ScrollingFrame")
+invFrame.Name = "InventoryBox"
+invFrame.Size = UDim2.new(0, 560, 0, 230)
+invFrame.Position = UDim2.new(0.5, 0, 1, -112)
+invFrame.AnchorPoint = Vector2.new(0.5, 1)
+invFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 26)
+invFrame.BackgroundTransparency = 0.1
+invFrame.BorderSizePixel = 0
+invFrame.Visible = false
+invFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+invFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+invFrame.ScrollBarThickness = 5
+invFrame.Parent = screenGui
+Instance.new("UICorner", invFrame).CornerRadius = UDim.new(0, 8)
+
+local invStroke = Instance.new("UIStroke", invFrame)
+invStroke.Color = Color3.fromRGB(90, 90, 110)
+invStroke.Thickness = 1.5
+
+local invGrid = Instance.new("UIGridLayout")
+invGrid.CellSize = UDim2.new(0, 54, 0, 54)
+invGrid.CellPadding = UDim2.new(0, 6, 0, 6)
+invGrid.SortOrder = Enum.SortOrder.LayoutOrder
+invGrid.Parent = invFrame
+
+local invPadding = Instance.new("UIPadding")
+invPadding.PaddingTop = UDim.new(0, 10)
+invPadding.PaddingLeft = UDim.new(0, 10)
+invPadding.PaddingRight = UDim.new(0, 10)
+invPadding.PaddingBottom = UDim.new(0, 10)
+invPadding.Parent = invFrame
+
+-- Ghost Drag
+local dragGhost = Instance.new("Frame")
+dragGhost.Size = UDim2.new(0, 52, 0, 52)
+dragGhost.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+dragGhost.BackgroundTransparency = 0.2
+dragGhost.Visible = false
+dragGhost.ZIndex = 100
+dragGhost.Parent = screenGui
+Instance.new("UICorner", dragGhost).CornerRadius = UDim.new(0, 6)
+
+local ghostIcon = Instance.new("ImageLabel")
+ghostIcon.Size = UDim2.new(0, 36, 0, 36)
+ghostIcon.Position = UDim2.new(0.5, 0, 0.5, 0)
+ghostIcon.AnchorPoint = Vector2.new(0.5, 0.5)
+ghostIcon.BackgroundTransparency = 1
+ghostIcon.ZIndex = 101
+ghostIcon.Parent = dragGhost
+
+local ghostText = Instance.new("TextLabel")
+ghostText.Size = UDim2.new(1, -4, 1, -4)
+ghostText.Position = UDim2.new(0, 2, 0, 2)
+ghostText.BackgroundTransparency = 1
+ghostText.TextColor3 = Color3.fromRGB(255, 255, 255)
+ghostText.Font = Enum.Font.GothamBold
+ghostText.TextSize = 10
+ghostText.TextWrapped = true
+ghostText.ZIndex = 101
+ghostText.Parent = dragGhost
+
+local slots = {} -- [1..15] = Tool
+local stowedTools = {} -- [Tool] = true
+local slotButtons = {}
+
+local draggingTool = nil
+local dragSourceSlot = nil
+local dragStartPos = nil
+local isDraggingMoved = false
+local isEquippingNow = false
+
+local function commitCurrentLayoutToSave()
+	local newSlots = {}
+	for i = 1, MAX_SLOTS do
+		if slots[i] then
+			newSlots[tostring(i)] = slots[i].Name
+		end
+	end
+	savedLayout.slots = newSlots
+
+	local newStowed = {}
+	for tool, isStowed in pairs(stowedTools) do
+		if isStowed and tool and tool.Parent then
+			newStowed[tool.Name] = true
+		end
+	end
+	savedLayout.stowed = newStowed
+
+	saveLayoutToFile()
+end
+
+local function applyVisualToBox(tool, iconLabel, textLabel, isEquipped)
+	if not tool then
+		iconLabel.Visible = false
+		textLabel.Visible = false
+		return
+	end
+	local img = getToolIcon(tool)
+	local iconSize = isEquipped and 40 or 36
+	iconLabel.Size = UDim2.new(0, iconSize, 0, iconSize)
+	if img ~= "" then
+		iconLabel.Image = img
+		iconLabel.Visible = true
+		textLabel.Visible = false
+	else
+		iconLabel.Visible = false
+		textLabel.Visible = true
+		textLabel.Text = tool.Name
+	end
+end
+
+local function applyEquippedHighlight(btn, stroke, isEquipped, defaultBorderColor)
+	if isEquipped then
+		btn.BackgroundColor3 = Color3.fromRGB(45, 115, 78)
+		btn.BackgroundTransparency = 0.05
+		stroke.Color = Color3.fromRGB(110, 255, 175)
+		stroke.Thickness = 3
+	else
+		btn.BackgroundColor3 = Color3.fromRGB(30, 30, 36)
+		btn.BackgroundTransparency = 0.2
+		stroke.Color = defaultBorderColor
+		stroke.Thickness = 1.5
+	end
+end
+
+local function isPointInGui(pos, guiObj)
+	if not guiObj or not guiObj.Visible then return false end
+	local absPos = guiObj.AbsolutePosition
+	local absSize = guiObj.AbsoluteSize
+	return pos.X >= absPos.X and pos.X <= (absPos.X + absSize.X)
+		and pos.Y >= absPos.Y and pos.Y <= (absPos.Y + absSize.Y)
+end
+
+local function getAllOwnedTools()
+	local list = {}
+	local bp = player:FindFirstChild("Backpack")
+	local char = player.Character
+	if bp then
+		for _, item in ipairs(bp:GetChildren()) do
+			if item:IsA("Tool") then table.insert(list, item) end
+		end
+	end
+	if char then
+		for _, item in ipairs(char:GetChildren()) do
+			if item:IsA("Tool") then table.insert(list, item) end
+		end
+	end
+	return list
+end
+
+local function getCurrentlyEquippedTool()
+	local char = player.Character
+	if not char then return nil end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		for _, child in ipairs(char:GetChildren()) do
+			if child:IsA("Tool") then
+				return child
+			end
+		end
+	end
+	return char:FindFirstChildOfClass("Tool")
+end
+
+local refreshUI
+
+-- Chọn đúng tool theo slot/click, không để event trung gian làm nhảy sang ô khác
+local function selectToolStrict(tool)
+	if isEquippingNow then return end
+	isEquippingNow = true
+
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not char or not hum then
+		isEquippingNow = false
+		return
+	end
+
+	local currentlyEquipped = getCurrentlyEquippedTool()
+
+	if not tool or not tool.Parent then
+		pcall(function() hum:UnequipTools() end)
+	elseif currentlyEquipped == tool then
+		pcall(function() hum:UnequipTools() end)
+	else
+		pcall(function() hum:EquipTool(tool) end)
+	end
+
+	isEquippingNow = false
+	refreshUI()
+end
+
+local function beginDrag(tool, sourceSlot, startPos)
+	if not tool then return end
+	draggingTool = tool
+	dragSourceSlot = sourceSlot
+	dragStartPos = startPos
+	isDraggingMoved = false
+	applyVisualToBox(tool, ghostIcon, ghostText, false)
+end
+
+UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		if draggingTool then
+			local dropPos = Vector2.new(input.Position.X, input.Position.Y)
+			dragGhost.Visible = false
+
+			if isDraggingMoved then
+				local targetSlot = nil
+				for i = 1, MAX_SLOTS do
+					if isPointInGui(dropPos, slotButtons[i]) then
+						targetSlot = i
+						break
+					end
+				end
+
+				if targetSlot then
+					local displacedTool = slots[targetSlot]
+					slots[targetSlot] = draggingTool
+					stowedTools[draggingTool] = nil
+
+					if dragSourceSlot then
+						slots[dragSourceSlot] = displacedTool
+					else
+						if displacedTool then
+							stowedTools[displacedTool] = true
+						end
+					end
+					commitCurrentLayoutToSave()
+				elseif invFrame.Visible and isPointInGui(dropPos, invFrame) then
+					if dragSourceSlot then
+						slots[dragSourceSlot] = nil
+					end
+					stowedTools[draggingTool] = true
+					if draggingTool.Parent == player.Character then
+						local hum = player.Character:FindFirstChildOfClass("Humanoid")
+						if hum then pcall(function() hum:UnequipTools() end) end
+					end
+					commitCurrentLayoutToSave()
+				end
+				refreshUI()
+			else
+				selectToolStrict(draggingTool)
+			end
+
+			draggingTool = nil
+			dragSourceSlot = nil
+			isDraggingMoved = false
+		end
+	end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+	if draggingTool and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		local currentPos = Vector2.new(input.Position.X, input.Position.Y)
+		if (currentPos - dragStartPos).Magnitude > 6 then
+			isDraggingMoved = true
+			dragGhost.Visible = true
+			dragGhost.Position = UDim2.new(0, currentPos.X - 26, 0, currentPos.Y - 26)
+		end
+	end
+end)
+
+for i = 1, MAX_SLOTS do
+	local btn = Instance.new("TextButton")
+	btn.Name = string.format("Slot_%02d", i)
+	btn.LayoutOrder = i
+	btn.Size = UDim2.new(0, 52, 0, 52)
+	btn.BackgroundColor3 = Color3.fromRGB(30, 30, 36)
+	btn.BackgroundTransparency = 0.2
+	btn.Text = ""
+	btn.AutoButtonColor = false
+	btn.Parent = hotbarFrame
+
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+
+	local stroke = Instance.new("UIStroke", btn)
+	stroke.Name = "Border"
+	stroke.Thickness = 1.5
+	stroke.Color = (i >= 11) and Color3.fromRGB(90, 145, 255) or Color3.fromRGB(80, 80, 90)
+
+	local numLabel = Instance.new("TextLabel")
+	numLabel.Size = UDim2.new(0, 18, 0, 14)
+	numLabel.Position = UDim2.new(0, 4, 0, 2)
+	numLabel.BackgroundTransparency = 1
+	numLabel.Text = KEY_LABELS[i]
+	numLabel.TextColor3 = Color3.fromRGB(200, 200, 210)
+	numLabel.Font = Enum.Font.GothamBold
+	numLabel.TextSize = 10
+	numLabel.TextXAlignment = Enum.TextXAlignment.Left
+	numLabel.Parent = btn
+
+	local icon = Instance.new("ImageLabel")
+	icon.Name = "Icon"
+	icon.Size = UDim2.new(0, 36, 0, 36)
+	icon.Position = UDim2.new(0.5, 0, 0.5, 2)
+	icon.AnchorPoint = Vector2.new(0.5, 0.5)
+	icon.BackgroundTransparency = 1
+	icon.Visible = false
+	icon.Parent = btn
+
+	local nameLabel = Instance.new("TextLabel")
+	nameLabel.Name = "ToolName"
+	nameLabel.Size = UDim2.new(1, -4, 1, -14)
+	nameLabel.Position = UDim2.new(0, 2, 0, 12)
+	nameLabel.BackgroundTransparency = 1
+	nameLabel.Text = ""
+	nameLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+	nameLabel.Font = Enum.Font.GothamSemibold
+	nameLabel.TextSize = 10
+	nameLabel.TextWrapped = true
+	nameLabel.Parent = btn
+
+	btn.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			if slots[i] then
+				beginDrag(slots[i], i, Vector2.new(input.Position.X, input.Position.Y))
+			end
+		end
+	end)
+
+	slotButtons[i] = btn
+end
+
+refreshUI = function()
+	local ownedTools = getAllOwnedTools()
+	local ownedSet = {}
+	for _, t in ipairs(ownedTools) do ownedSet[t] = true end
+
+	for i = 1, MAX_SLOTS do
+		if slots[i] and not ownedSet[slots[i]] then slots[i] = nil end
+	end
+	for t, _ in pairs(stowedTools) do
+		if not ownedSet[t] then stowedTools[t] = nil end
+	end
+
+	local onHotbarSet = {}
+	for i = 1, MAX_SLOTS do
+		if slots[i] then onHotbarSet[slots[i]] = true end
+	end
+
+	for i = 1, MAX_SLOTS do
+		local savedName = savedLayout.slots[tostring(i)]
+		if savedName and not slots[i] then
+			for _, tool in ipairs(ownedTools) do
+				if not onHotbarSet[tool] and tool.Name == savedName then
+					slots[i] = tool
+					onHotbarSet[tool] = true
+					stowedTools[tool] = nil
+					break
+				end
+			end
+		end
+	end
+
+	for _, tool in ipairs(ownedTools) do
+		if not onHotbarSet[tool] and savedLayout.stowed[tool.Name] then
+			stowedTools[tool] = true
+		end
+	end
+
+	local autoAssignedAny = false
+	for _, tool in ipairs(ownedTools) do
+		if not onHotbarSet[tool] and not stowedTools[tool] then
+			for i = 1, MAX_SLOTS do
+				if not slots[i] then
+					slots[i] = tool
+					onHotbarSet[tool] = true
+					autoAssignedAny = true
+					break
+				end
+			end
+		end
+	end
+
+	if autoAssignedAny then
+		commitCurrentLayoutToSave()
+	end
+
+	local currentEquipped = getCurrentlyEquippedTool()
+
+	for i = 1, MAX_SLOTS do
+		local btn = slotButtons[i]
+		local tool = slots[i]
+		local isEquipped = (tool ~= nil and currentEquipped == tool)
+		local defaultBorder = (i >= 11) and Color3.fromRGB(90, 145, 255) or Color3.fromRGB(80, 80, 90)
+
+		applyVisualToBox(tool, btn.Icon, btn.ToolName, isEquipped)
+		applyEquippedHighlight(btn, btn.Border, isEquipped, defaultBorder)
+	end
+
+	for _, child in ipairs(invFrame:GetChildren()) do
+		if child:IsA("TextButton") then child:Destroy() end
+	end
+
+	local invOrder = 0
+	for _, tool in ipairs(ownedTools) do
+		if not onHotbarSet[tool] then
+			invOrder += 1
+			local isEquipped = (currentEquipped == tool)
+			local itemBtn = Instance.new("TextButton")
+			itemBtn.LayoutOrder = invOrder
+			itemBtn.Text = ""
+			itemBtn.AutoButtonColor = false
+			itemBtn.Parent = invFrame
+			Instance.new("UICorner", itemBtn).CornerRadius = UDim.new(0, 6)
+
+			local iStroke = Instance.new("UIStroke", itemBtn)
+			applyEquippedHighlight(itemBtn, iStroke, isEquipped, Color3.fromRGB(75, 75, 90))
+
+			local iIcon = Instance.new("ImageLabel")
+			iIcon.Size = UDim2.new(0, 38, 0, 38)
+			iIcon.Position = UDim2.new(0.5, 0, 0.5, 0)
+			iIcon.AnchorPoint = Vector2.new(0.5, 0.5)
+			iIcon.BackgroundTransparency = 1
+			iIcon.Parent = itemBtn
+
+			local iText = Instance.new("TextLabel")
+			iText.Size = UDim2.new(1, -4, 1, -4)
+			iText.Position = UDim2.new(0, 2, 0, 2)
+			iText.BackgroundTransparency = 1
+			iText.TextColor3 = Color3.fromRGB(255, 255, 255)
+			iText.Font = Enum.Font.GothamSemibold
+			iText.TextSize = 10
+			iText.TextWrapped = true
+			iText.Parent = itemBtn
+
+			applyVisualToBox(tool, iIcon, iText, isEquipped)
+
+			itemBtn.InputBegan:Connect(function(input)
+				if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+					beginDrag(tool, nil, Vector2.new(input.Position.X, input.Position.Y))
+				end
+			end)
+		end
+	end
+end
+
+local function setInventoryVisible(visible)
+	invFrame.Visible = visible
+	resetLayoutBtn.Visible = visible
+	refreshUI()
+end
+
+invToggleBtn.MouseButton1Click:Connect(function()
+	setInventoryVisible(not invFrame.Visible)
+end)
+
+resetLayoutBtn.MouseButton1Click:Connect(function()
+	savedLayout = { slots = {}, stowed = {} }
+	table.clear(slots)
+	table.clear(stowedTools)
+	saveLayoutToFile()
+	refreshUI()
+end)
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	if input.KeyCode == Enum.KeyCode.Backquote then
+		setInventoryVisible(not invFrame.Visible)
+		return
+	end
+
+	local slotIndex = KEY_TO_SLOT[input.KeyCode]
+	if slotIndex then
+		selectToolStrict(slots[slotIndex])
+	end
+end)
+
+local function hookCharacter(char)
+	char.ChildAdded:Connect(function(c)
+		if c:IsA("Tool") and not isEquippingNow then
+			refreshUI()
+		end
+	end)
+	char.ChildRemoved:Connect(function(c)
+		if c:IsA("Tool") and not isEquippingNow then
+			refreshUI()
+		end
+	end)
+	local bp = player:WaitForChild("Backpack")
+	bp.ChildAdded:Connect(function(c) if c:IsA("Tool") then refreshUI() end end)
+	bp.ChildRemoved:Connect(function(c) if c:IsA("Tool") then refreshUI() end end)
+	refreshUI()
+end
+
+if player.Character then hookCharacter(player.Character) end
+player.CharacterAdded:Connect(hookCharacter)
